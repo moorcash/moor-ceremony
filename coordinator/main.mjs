@@ -1,6 +1,7 @@
 // Starts the coordinator. Configuration comes from the environment only:
 //   CEREMONY_PHASE  1 (Powers of Tau, files pot_NNNN.ptau) or 2 (default, the circuit's keys)
 //   CEREMONY_POWER  phase 1: the power every upload must be built for (default 18, ADR-0041)
+//   TURN_MINUTES    how long a contributor holds the turn (default 30 in phase 1, 15 in phase 2)
 //   STORAGE         "disk" (default) or "r2"
 //   CEREMONY_DIR    disk: where the keys and transcript.json live; r2: scratch space for files snarkjs reads by path
 //   CEREMONY_R1CS   phase 2: the frozen r1cs (npm run compile writes build/joinsplit_32.r1cs)
@@ -54,7 +55,8 @@ if (!(await storage.exists(first))) throw new Error(`${first} is missing`);
 
 const maxBytes = Number(process.env.MAX_BYTES ?? Math.ceil((await storage.size(first)) * 1.1));
 const power = Number(process.env.CEREMONY_POWER ?? 18);
-const ceremony = new Ceremony({ storage, files, circuit, phase, power, maxBytes });
+const turnMs = process.env.TURN_MINUTES ? Number(process.env.TURN_MINUTES) * 60_000 : undefined;
+const ceremony = new Ceremony({ storage, files, circuit, phase, power, maxBytes, turnMs });
 await ceremony.load();
 
 const port = Number(process.env.PORT ?? 8787);

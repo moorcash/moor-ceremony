@@ -106,7 +106,7 @@ export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex'
  * contributions.
  */
 export class Ceremony {
-  constructor({ storage, files = {}, circuit = 'joinsplit_32', phase = 2, power, maxBytes, now = () => Date.now() }) {
+  constructor({ storage, files = {}, circuit = 'joinsplit_32', phase = 2, power, maxBytes, turnMs, now = () => Date.now() }) {
     if (phase !== 1 && phase !== 2) throw new Error('phase must be 1 or 2');
     if (phase === 1 && !Number.isInteger(power)) throw new Error('phase 1 needs the round\'s power');
     this.power = power;
@@ -116,7 +116,7 @@ export class Ceremony {
     this.phase = phase;
     this.maxBytes = maxBytes;
     this.now = now;
-    this.turnMs = phase === 1 ? PHASE1_TURN_MS : TURN_MS;
+    this.turnMs = turnMs ?? (phase === 1 ? PHASE1_TURN_MS : TURN_MS);
     this.transcriptName = phase === 1 ? 'transcript-phase1.json' : 'transcript.json';
     this.queue = [];
     this.turn = null;
