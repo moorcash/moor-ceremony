@@ -57,6 +57,19 @@ export function phase1ContributionsFromLog(messages) {
   return list.sort((a, b) => a.index - b.index);
 }
 
+/**
+ * The power a Powers of Tau file is built for, from its header section (type 1): magic "ptau", version, section count,
+ * then the section's type and 64-bit size, the field size n8, the prime q in n8 bytes, and the power. `verify` checks a
+ * file's chain from the empty accumulator of its own power, so the power has to be checked apart.
+ */
+export function ptauPower(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const magic = String.fromCharCode(...bytes.subarray(0, 4));
+  if (magic !== 'ptau' || view.getUint32(12, true) !== 1) throw new Error('not a Powers of Tau file');
+  const n8 = view.getUint32(24, true);
+  return view.getUint32(28 + n8, true);
+}
+
 /** Verifies the whole chain of a Powers of Tau file; returns its contributions, oldest first. */
 export async function verifyPtau(ptau) {
   const messages = [];
@@ -93,8 +106,10 @@ export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex'
  * contributions.
  */
 export class Ceremony {
-  constructor({ storage, files = {}, circuit = 'joinsplit_32', phase = 2, maxBytes, now = () => Date.now() }) {
+  constructor({ storage, files = {}, circuit = 'joinsplit_32', phase = 2, power, maxBytes, now = () => Date.now() }) {
     if (phase !== 1 && phase !== 2) throw new Error('phase must be 1 or 2');
+    if (phase === 1 && !Number.isInteger(power)) throw new Error('phase 1 needs the round\'s power');
+    this.power = power;
     this.storage = storage;
     this.files = files;
     this.circuit = circuit;
@@ -181,6 +196,8 @@ export class Ceremony {
     this.busy = true;
     const candidate = `candidate_${ticket}.${this.phase === 1 ? 'ptau' : 'zkey'}`;
     try {
+      if (this.phase === 1 && ptauPower(bytes) !== this.power)
+        throw new Error(`the file is not built for power ${this.power}`);
       const path = await this.storage.writeTemp(candidate, bytes);
       const { ok, contributions } =
         this.phase === 1 ? await verifyPtau(path) : await verifyKey(this.files.r1cs, this.files.ptau, path);

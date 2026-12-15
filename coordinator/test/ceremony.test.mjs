@@ -235,7 +235,7 @@ test('runs phase 1 in the same queue: Powers of Tau files that each add exactly 
   const p1 = new DiskStorage(dir);
   await p1.init();
   await snarkjs.powersOfTau.newAccumulator(await snarkjs.curves.getCurveFromName('bls12381'), 4, p1.path('pot_0000.ptau'));
-  const ceremony = new Ceremony({ storage: p1, phase: 1, maxBytes: 10_000_000 });
+  const ceremony = new Ceremony({ storage: p1, phase: 1, power: 4, maxBytes: 10_000_000 });
   await ceremony.load();
   assert.equal(ceremony.status().phase, 1);
   assert.equal(ceremony.status().latest, 'pot_0000.ptau');
@@ -268,8 +268,16 @@ test('runs phase 1 in the same queue: Powers of Tau files that each add exactly 
   await snarkjs.powersOfTau.beacon(p1.path('pot_0001.ptau'), beacon, 'beacon', 'ab'.repeat(32), 10);
   await assert.rejects(ceremony.contribute(d.ticket, fs.readFileSync(beacon)), /beacon/);
 
+  // A whole chain built for another power, one contribution long, is not this round's file.
+  const e = ceremony.join('Eve');
+  const other0 = join(work, 'p1_other0.ptau');
+  const other1 = join(work, 'p1_other1.ptau');
+  await snarkjs.powersOfTau.newAccumulator(await snarkjs.curves.getCurveFromName('bls12381'), 3, other0);
+  await snarkjs.powersOfTau.contribute(other0, other1, 'Eve', 'Eve entropy');
+  await assert.rejects(ceremony.contribute(e.ticket, fs.readFileSync(other1)), /power 4/);
+
   // A restart rebuilds the round from the phase-1 transcript.
-  const again = new Ceremony({ storage: p1, phase: 1, maxBytes: 10_000_000 });
+  const again = new Ceremony({ storage: p1, phase: 1, power: 4, maxBytes: 10_000_000 });
   await again.load();
   assert.equal(again.status().latest, 'pot_0001.ptau');
 });
