@@ -98,8 +98,7 @@ committed.
 
 ## The coordinator
 
-Phase 2 is also open in the browser, from the MOOR app's `/ceremony` page: the page
-downloads the latest key, adds randomness in the browser and uploads the result. The randomness never leaves the
+Phase 2 is also open in the browser, from the MOOR app's `/ceremony` page: the page downloads the latest key, adds randomness in the browser and uploads the result. The randomness never leaves the
 browser. The service that queues contributors and checks each upload is in [`coordinator/`](coordinator), so anyone
 can see what it does:
 
