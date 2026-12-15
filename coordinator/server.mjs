@@ -78,7 +78,7 @@ export function createCoordinator({ ceremony, storage, allowedOrigin, maxBytes, 
       }
 
       if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'keys' && parts.length === 3) {
-        if (!/^[a-z0-9_]+_\d{4}\.zkey$/.test(parts[2]) || !(await storage.exists(parts[2])))
+        if (!/^([a-z0-9_]+_\d{4}\.zkey|pot_\d{4}\.ptau)$/.test(parts[2]) || !(await storage.exists(parts[2])))
           return json(res, 404, { error: 'no such key' });
         res.writeHead(200, {
           'content-type': 'application/octet-stream',

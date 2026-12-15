@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 
 import * as snarkjs from 'snarkjs';
 
-import { Ceremony, cleanName, contributionsFromLog } from '../ceremony.mjs';
+import { Ceremony, cleanName, contributionsFromLog, PHASE1_TURN_MS } from '../ceremony.mjs';
 import { R2Storage } from '../r2.mjs';
 import { createCoordinator } from '../server.mjs';
 import { DiskStorage } from '../storage.mjs';
@@ -228,4 +228,48 @@ test('keeps keys and the transcript in R2 through signed S3 requests', async () 
   } finally {
     stub.server.close();
   }
+});
+
+test('runs phase 1 in the same queue: Powers of Tau files that each add exactly one contribution', async () => {
+  const dir = join(work, 'phase1');
+  const p1 = new DiskStorage(dir);
+  await p1.init();
+  await snarkjs.powersOfTau.newAccumulator(await snarkjs.curves.getCurveFromName('bls12381'), 4, p1.path('pot_0000.ptau'));
+  const ceremony = new Ceremony({ storage: p1, phase: 1, maxBytes: 10_000_000 });
+  await ceremony.load();
+  assert.equal(ceremony.status().phase, 1);
+  assert.equal(ceremony.status().latest, 'pot_0000.ptau');
+  assert.equal(ceremony.turnMs, PHASE1_TURN_MS);
+
+  const a = ceremony.join('Ann');
+  const ann = join(work, 'p1_ann.ptau');
+  await snarkjs.powersOfTau.contribute(p1.path('pot_0000.ptau'), ann, 'Ann', 'Ann entropy');
+  const entry = await ceremony.contribute(a.ticket, fs.readFileSync(ann));
+  assert.equal(entry.file, 'pot_0001.ptau');
+  assert.match(entry.hash, /^[0-9a-f]{128}$/);
+  assert.equal(ceremony.status().latest, 'pot_0001.ptau');
+  assert.ok(await p1.exists('transcript-phase1.json'));
+
+  // Built on pot_0000 again, it drops Ann's contribution.
+  const b = ceremony.join('Bob');
+  const stale = join(work, 'p1_stale.ptau');
+  await snarkjs.powersOfTau.contribute(p1.path('pot_0000.ptau'), stale, 'Eve', 'Eve entropy');
+  await assert.rejects(ceremony.contribute(b.ticket, fs.readFileSync(stale)), /exactly one contribution/);
+
+  // Two at once, and a file closed with a beacon, are refused too.
+  const c = ceremony.join('Cy');
+  const one = join(work, 'p1_one.ptau');
+  const two = join(work, 'p1_two.ptau');
+  await snarkjs.powersOfTau.contribute(p1.path('pot_0001.ptau'), one, 'Cy', 'Cy entropy');
+  await snarkjs.powersOfTau.contribute(one, two, 'Cy again', 'more');
+  await assert.rejects(ceremony.contribute(c.ticket, fs.readFileSync(two)), /exactly one contribution/);
+  const d = ceremony.join('Di');
+  const beacon = join(work, 'p1_beacon.ptau');
+  await snarkjs.powersOfTau.beacon(p1.path('pot_0001.ptau'), beacon, 'beacon', 'ab'.repeat(32), 10);
+  await assert.rejects(ceremony.contribute(d.ticket, fs.readFileSync(beacon)), /beacon/);
+
+  // A restart rebuilds the round from the phase-1 transcript.
+  const again = new Ceremony({ storage: p1, phase: 1, maxBytes: 10_000_000 });
+  await again.load();
+  assert.equal(again.status().latest, 'pot_0001.ptau');
 });

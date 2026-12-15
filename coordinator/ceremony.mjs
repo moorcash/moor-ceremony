@@ -7,6 +7,8 @@ import * as snarkjs from 'snarkjs';
 
 /** A contributor gets this long to download, contribute and upload once their turn starts. */
 export const TURN_MS = 15 * 60 * 1000;
+/** Phase 1 moves a file of about 150 MB each way and computes for several minutes, so its turns are longer. */
+export const PHASE1_TURN_MS = 30 * 60 * 1000;
 
 /** A longer queue is refused, so nobody can fill memory by joining over and over. */
 export const MAX_QUEUE = 1000;
@@ -34,6 +36,36 @@ export function contributionsFromLog(messages) {
   return list.sort((a, b) => a.index - b.index);
 }
 
+/**
+ * Reads the contributions snarkjs logs while it verifies a Powers of Tau file: "Contribution #N: name", then its next
+ * challenge and its response hash (what the contributor publishes). A beacon is logged the same way and is followed by
+ * its generator, so it is marked.
+ */
+export function phase1ContributionsFromLog(messages) {
+  const list = [];
+  for (let i = 0; i < messages.length; i++) {
+    const head = /^Contribution #(\d+): ?(.*)$/.exec(messages[i].trim());
+    if (!head) continue;
+    const rest = messages.slice(i + 1);
+    const end = rest.findIndex((m) => /^Contribution #/.test(m.trim()));
+    const own = end < 0 ? rest : rest.slice(0, end);
+    const response = own.find((m) => m.trim().startsWith('Response Hash'));
+    const hash = (response ?? '').replace(/^\s*Response Hash:?/, '').replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+    const beacon = own.some((m) => m.trim().startsWith('Beacon generator'));
+    list.push({ index: Number(head[1]), name: head[2], hash, beacon });
+  }
+  return list.sort((a, b) => a.index - b.index);
+}
+
+/** Verifies the whole chain of a Powers of Tau file; returns its contributions, oldest first. */
+export async function verifyPtau(ptau) {
+  const messages = [];
+  const capture = (m) => messages.push(String(m));
+  const logger = { debug: () => {}, info: capture, warn: capture, error: capture };
+  const ok = await snarkjs.powersOfTau.verify(ptau, logger);
+  return { ok: Boolean(ok), contributions: phase1ContributionsFromLog(messages) };
+}
+
 /** Verifies a key against the frozen r1cs and the final phase-1 file; returns its contributions, oldest first. */
 export async function verifyKey(r1cs, ptau, zkey) {
   const messages = [];
@@ -55,17 +87,22 @@ export function cleanName(name) {
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 /**
- * One phase-2 round for one circuit. `storage` keeps the keys; `files` names the frozen r1cs and final phase-1 file on
- * local disk (snarkjs reads them by path). The state is rebuilt from storage at start, so a restart loses only the
- * queue, not the accepted contributions.
+ * One round, of phase 1 (Powers of Tau files `pot_NNNN.ptau`) or of phase 2 for one circuit (`<circuit>_NNNN.zkey`).
+ * `storage` keeps the files; for phase 2, `files` names the frozen r1cs and final phase-1 file on local disk (snarkjs
+ * reads them by path). The state is rebuilt from storage at start, so a restart loses only the queue, not the accepted
+ * contributions.
  */
 export class Ceremony {
-  constructor({ storage, files, circuit = 'joinsplit_32', maxBytes, now = () => Date.now() }) {
+  constructor({ storage, files = {}, circuit = 'joinsplit_32', phase = 2, maxBytes, now = () => Date.now() }) {
+    if (phase !== 1 && phase !== 2) throw new Error('phase must be 1 or 2');
     this.storage = storage;
     this.files = files;
     this.circuit = circuit;
+    this.phase = phase;
     this.maxBytes = maxBytes;
     this.now = now;
+    this.turnMs = phase === 1 ? PHASE1_TURN_MS : TURN_MS;
+    this.transcriptName = phase === 1 ? 'transcript-phase1.json' : 'transcript.json';
     this.queue = [];
     this.turn = null;
     this.accepted = [];
@@ -74,11 +111,16 @@ export class Ceremony {
 
   /** Loads the accepted contributions recorded in storage. */
   async load() {
-    this.accepted = (await this.storage.readJson('transcript.json'))?.contributions ?? [];
+    this.accepted = (await this.storage.readJson(this.transcriptName))?.contributions ?? [];
+  }
+
+  fileName(index) {
+    const n = String(index).padStart(4, '0');
+    return this.phase === 1 ? `pot_${n}.ptau` : `${this.circuit}_${n}.zkey`;
   }
 
   latestName() {
-    return `${this.circuit}_${String(this.accepted.length).padStart(4, '0')}.zkey`;
+    return this.fileName(this.accepted.length);
   }
 
   /** How many contributors are ahead of `ticket` (0: their turn now), or -1 if unknown or expired. */
@@ -108,13 +150,14 @@ export class Ceremony {
     if (this.turn && this.now() > this.turn.until) this.turn = null;
     if (!this.turn && !this.busy && this.queue.length) {
       const next = this.queue.shift();
-      this.turn = { ...next, until: this.now() + TURN_MS };
+      this.turn = { ...next, until: this.now() + this.turnMs };
     }
   }
 
   status() {
     this.advance();
     return {
+      phase: this.phase,
       circuit: this.circuit,
       latest: this.latestName(),
       contributions: this.accepted.map(({ index, name, hash, at }) => ({ index, name, hash, at })),
@@ -136,28 +179,32 @@ export class Ceremony {
     }
     const { name } = this.turn;
     this.busy = true;
-    const candidate = `candidate_${ticket}.zkey`;
+    const candidate = `candidate_${ticket}.${this.phase === 1 ? 'ptau' : 'zkey'}`;
     try {
       const path = await this.storage.writeTemp(candidate, bytes);
-      const { ok, contributions } = await verifyKey(this.files.r1cs, this.files.ptau, path);
-      if (!ok) throw new Error('the key does not verify against the frozen circuit');
+      const { ok, contributions } =
+        this.phase === 1 ? await verifyPtau(path) : await verifyKey(this.files.r1cs, this.files.ptau, path);
+      if (!ok)
+        throw new Error(this.phase === 1 ? 'the file does not verify' : 'the key does not verify against the frozen circuit');
+      if (contributions.some((c) => c.beacon)) throw new Error('the file carries a beacon');
       if (contributions.length !== this.accepted.length + 1)
-        throw new Error('the key must add exactly one contribution to the latest key');
+        throw new Error('the file must add exactly one contribution to the latest one');
       this.accepted.forEach((c, i) => {
-        if (contributions[i].hash !== c.hash) throw new Error('the key does not extend the latest key');
+        if (contributions[i].hash !== c.hash) throw new Error('the file does not extend the latest one');
       });
       const added = contributions.at(-1);
       const entry = {
         index: this.accepted.length + 1,
         name,
         hash: added.hash,
-        file: `${this.circuit}_${String(this.accepted.length + 1).padStart(4, '0')}.zkey`,
+        file: this.fileName(this.accepted.length + 1),
         sha256: sha256(bytes),
         at: new Date(this.now()).toISOString(),
       };
       await this.storage.write(entry.file, bytes);
       this.accepted.push(entry);
-      await this.storage.writeJson('transcript.json', {
+      await this.storage.writeJson(this.transcriptName, {
+        phase: this.phase,
         circuit: this.circuit,
         contributions: this.accepted,
       });

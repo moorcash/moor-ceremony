@@ -19,6 +19,8 @@
   "migrations": [{ "new_sqlite_classes": ["Coordinator"], "tag": "v1" }],
   "r2_buckets": [{ "binding": "KEYS", "bucket_name": "moor-ceremony" }],
   "vars": {
-    "R2_BUCKET": "moor-ceremony"
+    "R2_BUCKET": "moor-ceremony",
+    // 1 while phase 1 (Powers of Tau) runs in the browser, then 2 for the circuit's keys; redeploy to switch.
+    "CEREMONY_PHASE": "1"
   }
 }

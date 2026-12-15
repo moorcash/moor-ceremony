@@ -2,7 +2,7 @@
 // coordinator container, which holds the queue and checks every upload with snarkjs.
 import { Container, getContainer } from '@cloudflare/containers';
 
-const KEY_FILE = /^\/api\/keys\/([a-z0-9_]+_\d{4}\.zkey)$/;
+const KEY_FILE = /^\/api\/keys\/([a-z0-9_]+_\d{4}\.zkey|pot_\d{4}\.ptau)$/;
 
 export class Coordinator extends Container {
   defaultPort = 8787;
@@ -19,6 +19,7 @@ export class Coordinator extends Container {
       R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
       R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
       ALLOWED_ORIGIN: env.ALLOWED_ORIGIN,
+      CEREMONY_PHASE: env.CEREMONY_PHASE ?? '2',
     };
   }
 }

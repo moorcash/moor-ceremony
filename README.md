@@ -53,6 +53,10 @@ before it is drawn, so nobody can know its value while contributing.
 
 You can contribute under your name or anonymously. Only the contribution hash has to be published.
 
+The easy way is the MOOR app's `/ceremony` page: it runs both phases in the browser, one at a time, with no install.
+It needs a computer with a few hundred MB of free memory and takes a few minutes per phase. The steps below are the
+same contribution from the command line, for anyone who prefers it.
+
 You need Node.js 20 or later and about 1 GB of free disk space. A turn takes a few minutes on an ordinary laptop.
 
 1. Tell the coordinator you want a turn (the channel will be listed here when the ceremony opens). You get a link
@@ -98,18 +102,22 @@ committed.
 
 ## The coordinator
 
-Phase 2 is also open in the browser, from the MOOR app's `/ceremony` page: the page downloads the latest key, adds randomness in the browser and uploads the result. The randomness never leaves the
-browser. The service that queues contributors and checks each upload is in [`coordinator/`](coordinator), so anyone
-can see what it does:
+Both phases are open in the browser, from the MOOR app's `/ceremony` page, one phase at a time: the page downloads the
+latest file, adds randomness in the browser and uploads the result. The randomness never leaves the browser. The
+service that queues contributors and checks each upload is in [`coordinator/`](coordinator), so anyone can see what it
+does:
 
-- one contributor at a time, 15 minutes per turn;
-- every upload must verify against the frozen r1cs and the final phase 1 (`zkey verify`) and list exactly the accepted
-  contributions plus one, or it is refused and the turn passes on;
-- accepted keys and `transcript.json` are kept on disk; `node coordinator/transcript.mjs <dir>` writes the phase-2
-  table of [`TRANSCRIPT.md`](TRANSCRIPT.md) from it.
+- one contributor at a time, 30 minutes per turn in phase 1 (files of about 150 MB) and 15 in phase 2;
+- phase 1 (`CEREMONY_PHASE=1`): every upload must pass `powersoftau verify`, carry no beacon and list exactly the
+  accepted contributions plus one, or it is refused and the turn passes on; files are `pot_NNNN.ptau`, recorded in
+  `transcript-phase1.json`;
+- phase 2 (`CEREMONY_PHASE=2`): every upload must verify against the frozen r1cs and the final phase 1 (`zkey verify`)
+  and list exactly the accepted contributions plus one; keys and `transcript.json` are kept, and
+  `node coordinator/transcript.mjs <dir>` writes the phase-2 table of [`TRANSCRIPT.md`](TRANSCRIPT.md) from it.
 
 ```sh
 npm test                       # coordinator tests on a tiny circuit
+CEREMONY_PHASE=1 CEREMONY_DIR=... ALLOWED_ORIGIN=... npm run coordinator      # phase 1: needs pot_0000.ptau
 CEREMONY_DIR=... CEREMONY_R1CS=build/joinsplit_32.r1cs CEREMONY_PTAU=... ALLOWED_ORIGIN=... npm run coordinator
 ```
 
@@ -126,7 +134,15 @@ Cloudflare account and Docker; nothing here holds credentials.
    npx wrangler r2 bucket create moor-ceremony
    ```
 
-2. Put the phase-1 result and the starting key in it (made with the command-line tooling, phase 1 at 2^18):
+2. For phase 1 (`CEREMONY_PHASE` is `"1"` in `wrangler.jsonc`), put the starting Powers of Tau file in it (made
+   with the command-line tooling at power 2^18):
+
+   ```sh
+   npx wrangler r2 object put moor-ceremony/pot_0000.ptau --file pot_0000.ptau --remote
+   ```
+
+   When phase 1 closes, its beacon and preparation run on the command line; then put the result and the starting key
+   in the bucket, set `CEREMONY_PHASE` to `"2"` and deploy again:
 
    ```sh
    npx wrangler r2 object put moor-ceremony/pot_final.ptau --file pot_final.ptau --remote
@@ -149,8 +165,8 @@ Cloudflare account and Docker; nothing here holds credentials.
    npx wrangler deploy
    ```
 
-The container compiles the frozen circuit when the image is built and refuses to start unless the r1cs matches the
-frozen hash. The queue lives in the container's memory, so it stays awake for 24 hours after the last request;
+The container compiles the frozen circuit when the image is built and, in phase 2, refuses to start unless the r1cs
+matches the frozen hash. The queue lives in the container's memory, so it stays awake for 24 hours after the last request;
 accepted contributions are in R2 and survive any restart.
 
 ## License
