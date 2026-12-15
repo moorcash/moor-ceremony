@@ -1,0 +1,15 @@
+{
+  "name": "moor-ceremony",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "description": "Trusted-setup ceremony for MOOR's frozen JoinSplit(32, 24) circuit: instructions, circuit sources and transcript.",
+  "scripts": {
+    "compile": "node scripts/compile.mjs",
+    "check-sources": "node scripts/check-sources.mjs"
+  },
+  "dependencies": {
+    "circom2": "0.2.23",
+    "snarkjs": "0.7.6"
+  }
+}
