@@ -9,6 +9,7 @@ import { after, before, test } from 'node:test';
 import * as snarkjs from 'snarkjs';
 
 import { Ceremony, cleanName, contributionsFromLog } from '../ceremony.mjs';
+import { R2Storage } from '../r2.mjs';
 import { createCoordinator } from '../server.mjs';
 import { DiskStorage } from '../storage.mjs';
 
@@ -169,5 +170,62 @@ test('serves status and keys over HTTP, and refuses out-of-turn uploads', async 
     assert.equal((await accepted.json()).index, status.contributions.length + 1);
   } finally {
     server.close();
+  }
+});
+
+/** An S3-compatible stub: keeps objects in memory and refuses requests that are not SigV4-signed. */
+async function s3Stub() {
+  const objects = new Map();
+  const { createServer } = await import('node:http');
+  const server = createServer(async (req, res) => {
+    if (!String(req.headers.authorization).startsWith('AWS4-HMAC-SHA256 ')) return res.writeHead(403).end();
+    const key = req.url;
+    if (req.method === 'PUT') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      objects.set(key, Buffer.concat(chunks));
+      return res.writeHead(200).end();
+    }
+    const body = objects.get(key);
+    if (!body) return res.writeHead(404).end();
+    res.writeHead(200, { 'content-length': body.length });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  });
+  await new Promise((resolve) => server.listen(0, resolve));
+  return { server, objects, endpoint: `http://127.0.0.1:${server.address().port}` };
+}
+
+test('keeps keys and the transcript in R2 through signed S3 requests', async () => {
+  const stub = await s3Stub();
+  try {
+    const r2 = new R2Storage({
+      endpoint: stub.endpoint,
+      bucket: 'ceremony',
+      accessKeyId: 'test-access-key',
+      secretAccessKey: 'test-secret-key',
+      scratch: join(work, 'r2-scratch'),
+    });
+    await r2.init();
+    await r2.write('tiny_0000.zkey', fs.readFileSync(storage.path('tiny_0000.zkey')));
+    assert.equal(await r2.exists('tiny_0000.zkey'), true);
+    assert.equal(await r2.exists('tiny_0009.zkey'), false);
+    assert.equal(await r2.size('tiny_0000.zkey'), fs.statSync(storage.path('tiny_0000.zkey')).size);
+    assert.throws(() => r2.url('../escape'), /bad file name/);
+
+    const ceremony = new Ceremony({ storage: r2, files, circuit: 'tiny', maxBytes: 1_000_000 });
+    await ceremony.load();
+    const { ticket } = ceremony.join('on r2');
+    const mine = join(work, 'r2.zkey');
+    await contribute(storage.path('tiny_0000.zkey'), mine, 'on r2');
+    const entry = await ceremony.contribute(ticket, fs.readFileSync(mine));
+    assert.equal(entry.index, 1);
+    assert.equal(stub.objects.has('/ceremony/tiny_0001.zkey'), true);
+    assert.equal((await r2.readJson('transcript.json')).contributions[0].name, 'on r2');
+
+    const reloaded = new Ceremony({ storage: r2, files, circuit: 'tiny', maxBytes: 1_000_000 });
+    await reloaded.load();
+    assert.equal(reloaded.accepted.length, 1);
+  } finally {
+    stub.server.close();
   }
 });

@@ -1,0 +1,24 @@
+// Cloudflare deployment of the ceremony coordinator (ADR-0041); see "Deploying the coordinator" in README.md.
+{
+  "name": "moor-ceremony",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-01",
+  "containers": [
+    {
+      "class_name": "Coordinator",
+      "image": "./Dockerfile",
+      // Checking an upload against the 52,074-constraint circuit needs a full vCPU and a few GB of memory.
+      "instance_type": "standard-2",
+      // One instance: one queue.
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "class_name": "Coordinator", "name": "COORDINATOR" }]
+  },
+  "migrations": [{ "new_sqlite_classes": ["Coordinator"], "tag": "v1" }],
+  "r2_buckets": [{ "binding": "KEYS", "bucket_name": "moor-ceremony" }],
+  "vars": {
+    "R2_BUCKET": "moor-ceremony"
+  }
+}

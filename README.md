@@ -114,6 +114,46 @@ npm test                       # coordinator tests on a tiny circuit
 CEREMONY_DIR=... CEREMONY_R1CS=build/joinsplit_32.r1cs CEREMONY_PTAU=... ALLOWED_ORIGIN=... npm run coordinator
 ```
 
+## Deploying the coordinator
+
+It runs on Cloudflare (ADR-0041): a Worker serves the key files straight from an R2 bucket and sends every other
+`/api` request to one coordinator container, which keeps the queue and checks each upload. Deploying needs your own
+Cloudflare account and Docker; nothing here holds credentials.
+
+1. Create the bucket and an R2 API token with read and write access to it only:
+
+   ```sh
+   npx wrangler login
+   npx wrangler r2 bucket create moor-ceremony
+   ```
+
+2. Put the phase-1 result and the starting key in it (made with the command-line tooling, phase 1 at 2^18):
+
+   ```sh
+   npx wrangler r2 object put moor-ceremony/pot_final.ptau --file pot_final.ptau --remote
+   npx wrangler r2 object put moor-ceremony/joinsplit_32_0000.zkey --file joinsplit_32_0000.zkey --remote
+   ```
+
+3. Set the secrets the container needs (the endpoint is `https://<account id>.r2.cloudflarestorage.com`) and the
+   app's origin for CORS:
+
+   ```sh
+   npx wrangler secret put R2_ENDPOINT
+   npx wrangler secret put R2_ACCESS_KEY_ID
+   npx wrangler secret put R2_SECRET_ACCESS_KEY
+   npx wrangler secret put ALLOWED_ORIGIN
+   ```
+
+4. Deploy, then set the app's `VITE_MOOR_CEREMONY_URL` to the Worker's URL:
+
+   ```sh
+   npx wrangler deploy
+   ```
+
+The container compiles the frozen circuit when the image is built and refuses to start unless the r1cs matches the
+frozen hash. The queue lives in the container's memory, so it stays awake for 24 hours after the last request;
+accepted contributions are in R2 and survive any restart.
+
 ## License
 
 GPL-3.0-only, like the circuit it sets up. See [`LICENSE`](LICENSE).

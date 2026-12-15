@@ -11,7 +11,11 @@
     "coordinator": "node coordinator/main.mjs"
   },
   "dependencies": {
+    "aws4fetch": "^1.0.20",
     "circom2": "0.2.23",
     "snarkjs": "0.7.6"
+  },
+  "devDependencies": {
+    "@cloudflare/containers": "^0.3.7"
   }
 }

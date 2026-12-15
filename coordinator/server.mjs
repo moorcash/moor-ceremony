@@ -85,7 +85,7 @@ export function createCoordinator({ ceremony, storage, allowedOrigin, maxBytes, 
           'content-length': await storage.size(parts[2]),
           'cache-control': 'public, max-age=31536000, immutable',
         });
-        storage.stream(parts[2]).pipe(res);
+        (await storage.stream(parts[2])).pipe(res);
         return;
       }
 
