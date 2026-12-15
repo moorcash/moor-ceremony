@@ -1,0 +1,172 @@
+// The coordinator's rules, without HTTP: who may contribute now, and whether an uploaded key is exactly the previous
+// key plus one contribution to the frozen circuit. The randomness stays on the contributor's device; this code only
+// ever sees the resulting key, which is public anyway.
+import { createHash, randomBytes } from 'node:crypto';
+
+import * as snarkjs from 'snarkjs';
+
+/** A contributor gets this long to download, contribute and upload once their turn starts. */
+export const TURN_MS = 15 * 60 * 1000;
+
+/** A longer queue is refused, so nobody can fill memory by joining over and over. */
+export const MAX_QUEUE = 1000;
+
+/** Names are shown publicly; keep them short and printable. */
+const NAME_MAX = 64;
+
+/**
+ * Reads the contribution list snarkjs logs while it verifies a key: "contribution #N name:" followed by the hash, four
+ * lines of hex. The beacon, if any, is logged differently and is not a contribution.
+ */
+export function contributionsFromLog(messages) {
+  const list = [];
+  for (let i = 0; i < messages.length; i++) {
+    const head = /^contribution #(\d+) (.*):$/.exec(messages[i].split('\n')[0].trim());
+    if (!head) continue;
+    const rest = messages[i].includes('\n') ? messages[i].split('\n').slice(1) : messages.slice(i + 1, i + 5);
+    const hash = rest
+      .join(' ')
+      .replace(/[^0-9a-fA-F]/g, '')
+      .slice(0, 128)
+      .toLowerCase();
+    list.push({ index: Number(head[1]), name: head[2], hash });
+  }
+  return list.sort((a, b) => a.index - b.index);
+}
+
+/** Verifies a key against the frozen r1cs and the final phase-1 file; returns its contributions, oldest first. */
+export async function verifyKey(r1cs, ptau, zkey) {
+  const messages = [];
+  const capture = (m) => messages.push(String(m));
+  const logger = { debug: () => {}, info: capture, warn: capture, error: capture };
+  const ok = await snarkjs.zKey.verifyFromR1cs(r1cs, ptau, zkey, logger);
+  return { ok: Boolean(ok), contributions: contributionsFromLog(messages) };
+}
+
+export function cleanName(name) {
+  if (typeof name !== 'string') return 'anonymous';
+  const trimmed = name
+    .replace(/[^\p{L}\p{N} ._@-]/gu, '')
+    .trim()
+    .slice(0, NAME_MAX);
+  return trimmed || 'anonymous';
+}
+
+export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+/**
+ * One phase-2 round for one circuit. `storage` keeps the keys; `files` names the frozen r1cs and final phase-1 file on
+ * local disk (snarkjs reads them by path). The state is rebuilt from storage at start, so a restart loses only the
+ * queue, not the accepted contributions.
+ */
+export class Ceremony {
+  constructor({ storage, files, circuit = 'joinsplit_32', maxBytes, now = () => Date.now() }) {
+    this.storage = storage;
+    this.files = files;
+    this.circuit = circuit;
+    this.maxBytes = maxBytes;
+    this.now = now;
+    this.queue = [];
+    this.turn = null;
+    this.accepted = [];
+    this.busy = false;
+  }
+
+  /** Loads the accepted contributions recorded in storage. */
+  async load() {
+    this.accepted = (await this.storage.readJson('transcript.json'))?.contributions ?? [];
+  }
+
+  latestName() {
+    return `${this.circuit}_${String(this.accepted.length).padStart(4, '0')}.zkey`;
+  }
+
+  /** How many contributors are ahead of `ticket` (0: their turn now), or -1 if unknown or expired. */
+  position(ticket) {
+    this.advance();
+    if (this.turn?.ticket === ticket) return 0;
+    const i = this.queue.findIndex((q) => q.ticket === ticket);
+    return i < 0 ? -1 : i + 1;
+  }
+
+  join(name) {
+    if (this.queue.length >= MAX_QUEUE) throw new Error('the queue is full, try again later');
+    const ticket = randomBytes(24).toString('hex');
+    this.queue.push({ ticket, name: cleanName(name) });
+    this.advance();
+    return { ticket, position: this.position(ticket) };
+  }
+
+  leave(ticket) {
+    if (this.turn?.ticket === ticket) this.turn = null;
+    this.queue = this.queue.filter((q) => q.ticket !== ticket);
+    this.advance();
+  }
+
+  /** Ends a turn that ran out of time and hands the next one out. */
+  advance() {
+    if (this.turn && this.now() > this.turn.until) this.turn = null;
+    if (!this.turn && !this.busy && this.queue.length) {
+      const next = this.queue.shift();
+      this.turn = { ...next, until: this.now() + TURN_MS };
+    }
+  }
+
+  status() {
+    this.advance();
+    return {
+      circuit: this.circuit,
+      latest: this.latestName(),
+      contributions: this.accepted.map(({ index, name, hash, at }) => ({ index, name, hash, at })),
+      waiting: this.queue.length + (this.turn ? 1 : 0),
+    };
+  }
+
+  /**
+   * Accepts `bytes` from the contributor whose turn it is if it verifies against the frozen circuit and phase 1 and
+   * lists exactly the accepted contributions plus one new one. Returns the new contribution; throws with a short
+   * message otherwise. The turn ends either way, so a bad upload cannot hold the queue.
+   */
+  async contribute(ticket, bytes) {
+    this.advance();
+    if (this.turn?.ticket !== ticket) throw new Error('not your turn');
+    if (bytes.length > this.maxBytes) {
+      this.turn = null;
+      throw new Error('file too large');
+    }
+    const { name } = this.turn;
+    this.busy = true;
+    const candidate = `candidate_${ticket}.zkey`;
+    try {
+      const path = await this.storage.writeTemp(candidate, bytes);
+      const { ok, contributions } = await verifyKey(this.files.r1cs, this.files.ptau, path);
+      if (!ok) throw new Error('the key does not verify against the frozen circuit');
+      if (contributions.length !== this.accepted.length + 1)
+        throw new Error('the key must add exactly one contribution to the latest key');
+      this.accepted.forEach((c, i) => {
+        if (contributions[i].hash !== c.hash) throw new Error('the key does not extend the latest key');
+      });
+      const added = contributions.at(-1);
+      const entry = {
+        index: this.accepted.length + 1,
+        name,
+        hash: added.hash,
+        file: `${this.circuit}_${String(this.accepted.length + 1).padStart(4, '0')}.zkey`,
+        sha256: sha256(bytes),
+        at: new Date(this.now()).toISOString(),
+      };
+      await this.storage.write(entry.file, bytes);
+      this.accepted.push(entry);
+      await this.storage.writeJson('transcript.json', {
+        circuit: this.circuit,
+        contributions: this.accepted,
+      });
+      return entry;
+    } finally {
+      await this.storage.removeTemp(candidate);
+      this.busy = false;
+      this.turn = null;
+      this.advance();
+    }
+  }
+}

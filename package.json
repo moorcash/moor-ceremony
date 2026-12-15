@@ -6,7 +6,9 @@
   "description": "Trusted-setup ceremony for MOOR's frozen JoinSplit(32, 24) circuit: instructions, circuit sources and transcript.",
   "scripts": {
     "compile": "node scripts/compile.mjs",
-    "check-sources": "node scripts/check-sources.mjs"
+    "check-sources": "node scripts/check-sources.mjs",
+    "test": "node --test coordinator/test/ceremony.test.mjs",
+    "coordinator": "node coordinator/main.mjs"
   },
   "dependencies": {
     "circom2": "0.2.23",

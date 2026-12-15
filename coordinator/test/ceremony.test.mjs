@@ -1,0 +1,173 @@
+// Coordinator tests on a tiny circuit and an UNSAFE throwaway phase 1: real snarkjs files, seconds to run.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+
+import * as snarkjs from 'snarkjs';
+
+import { Ceremony, cleanName, contributionsFromLog } from '../ceremony.mjs';
+import { createCoordinator } from '../server.mjs';
+import { DiskStorage } from '../storage.mjs';
+
+const require = createRequire(import.meta.url);
+const here = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const work = fs.mkdtempSync(join(tmpdir(), 'moor-ceremony-test-'));
+const files = {};
+let storage;
+
+async function compileTiny(dir) {
+  // circom's WASI layer only sees the working directory, so compile from inside `dir` with relative paths.
+  fs.copyFileSync(join(here, 'tiny.circom'), join(dir, 'tiny.circom'));
+  const cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    const circom2 = require('circom2');
+    const runner = new circom2.CircomRunner({
+      args: ['tiny.circom', '--r1cs', '--prime', 'bls12381', '-o', '.'],
+      env: {},
+      preopens: { '.': '.' },
+      bindings: { ...circom2.bindings, fs },
+    });
+    await runner.execute(fs.readFileSync(require.resolve('circom2/circom.wasm')));
+  } finally {
+    process.chdir(cwd);
+  }
+  return join(dir, 'tiny.r1cs');
+}
+
+async function contribute(from, to, name) {
+  await snarkjs.zKey.contribute(from, to, name, `entropy for ${name}`);
+}
+
+before(async () => {
+  files.r1cs = await compileTiny(work);
+  const p0 = join(work, 'pot_0.ptau');
+  const p1 = join(work, 'pot_1.ptau');
+  files.ptau = join(work, 'pot_final.ptau');
+  await snarkjs.powersOfTau.newAccumulator(await snarkjs.curves.getCurveFromName('bls12381'), 4, p0);
+  await snarkjs.powersOfTau.contribute(p0, p1, 'phase 1', 'phase 1 entropy');
+  await snarkjs.powersOfTau.preparePhase2(p1, files.ptau);
+  storage = new DiskStorage(join(work, 'keys'));
+  await storage.init();
+  await snarkjs.zKey.newZKey(files.r1cs, files.ptau, storage.path('tiny_0000.zkey'));
+});
+
+after(async () => {
+  // snarkjs keeps the curve's worker threads alive; without this the test process never exits.
+  await (await snarkjs.curves.getCurveFromName('bls12381')).terminate();
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+const ceremonyFor = (now = () => Date.now()) =>
+  new Ceremony({ storage, files, circuit: 'tiny', maxBytes: 1_000_000, now });
+
+test('cleans names and keeps anonymous contributors anonymous', () => {
+  assert.equal(cleanName(undefined), 'anonymous');
+  assert.equal(cleanName('   '), 'anonymous');
+  assert.equal(cleanName('<script>Ann</script>'), 'scriptAnnscript');
+  assert.equal(cleanName('x'.repeat(100)).length, 64);
+});
+
+test('reads the contribution list from snarkjs log lines', () => {
+  const hash = 'ab'.repeat(64);
+  const block = `contribution #1 Ann:\n\t\t${hash.slice(0, 32)} ${hash.slice(32, 64)}\n\t\t${hash.slice(64, 96)} ${hash.slice(96)}`;
+  assert.deepEqual(contributionsFromLog(['noise', block]), [{ index: 1, name: 'Ann', hash }]);
+});
+
+test('accepts a direct extension from the contributor whose turn it is, and nothing else', async () => {
+  const ceremony = ceremonyFor();
+  await ceremony.load();
+  const a = ceremony.join('Ann');
+  const b = ceremony.join('');
+  assert.equal(a.position, 0);
+  assert.equal(b.position, 1);
+
+  const good = join(work, 'ann.zkey');
+  await contribute(storage.path('tiny_0000.zkey'), good, 'Ann');
+  await assert.rejects(ceremony.contribute(b.ticket, fs.readFileSync(good)), /not your turn/);
+
+  const entry = await ceremony.contribute(a.ticket, fs.readFileSync(good));
+  assert.equal(entry.index, 1);
+  assert.equal(entry.name, 'Ann');
+  assert.match(entry.hash, /^[0-9a-f]{128}$/);
+  assert.equal(ceremony.position(b.ticket), 0);
+  assert.equal(ceremony.status().latest, 'tiny_0001.zkey');
+
+  // A chain that skips Ann's contribution, even with the right length, is refused, and the turn is over.
+  const stale = join(work, 'stale.zkey');
+  const stale2 = join(work, 'stale2.zkey');
+  await contribute(storage.path('tiny_0000.zkey'), stale, 'stale');
+  await contribute(stale, stale2, 'stale again');
+  await assert.rejects(ceremony.contribute(b.ticket, fs.readFileSync(stale2)), /does not extend/);
+  assert.equal(ceremony.position(b.ticket), -1);
+});
+
+test('refuses two contributions at once, a key for another circuit and an oversize file', async () => {
+  const ceremony = ceremonyFor();
+  await ceremony.load();
+  const before = ceremony.accepted.length;
+  const latest = storage.path(ceremony.latestName());
+
+  let t = ceremony.join('twice');
+  const once = join(work, 'once.zkey');
+  const twice = join(work, 'twice.zkey');
+  await contribute(latest, once, 'one');
+  await contribute(once, twice, 'two');
+  await assert.rejects(ceremony.contribute(t.ticket, fs.readFileSync(twice)), /exactly one contribution/);
+
+  t = ceremony.join('garbage');
+  await assert.rejects(ceremony.contribute(t.ticket, Buffer.from('not a key')), /request refused|does not verify|Invalid/);
+
+  t = ceremony.join('big');
+  ceremony.maxBytes = 10;
+  await assert.rejects(ceremony.contribute(t.ticket, fs.readFileSync(once)), /file too large/);
+  assert.equal(ceremony.accepted.length, before);
+});
+
+test('hands the turn on when a contributor runs out of time', async () => {
+  let clock = 0;
+  const ceremony = ceremonyFor(() => clock);
+  const a = ceremony.join('slow');
+  const b = ceremony.join('next');
+  assert.equal(ceremony.position(b.ticket), 1);
+  clock += 16 * 60 * 1000;
+  assert.equal(ceremony.position(a.ticket), -1);
+  assert.equal(ceremony.position(b.ticket), 0);
+});
+
+test('serves status and keys over HTTP, and refuses out-of-turn uploads', async () => {
+  const ceremony = ceremonyFor();
+  await ceremony.load();
+  const server = createCoordinator({ ceremony, storage, maxBytes: 1_000_000, allowedOrigin: 'http://app.test' });
+  await new Promise((resolve) => server.listen(0, resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const status = await (await fetch(`${base}/api/status`, { headers: { origin: 'http://app.test' } })).json();
+    assert.equal(status.circuit, 'tiny');
+    const key = await fetch(`${base}/api/keys/${status.latest}`);
+    assert.equal(key.status, 200);
+    assert.equal((await key.arrayBuffer()).byteLength, fs.statSync(storage.path(status.latest)).size);
+    assert.equal((await fetch(`${base}/api/keys/..%2Ftranscript.json`)).status, 404);
+
+    const { ticket } = await (
+      await fetch(`${base}/api/queue`, { method: 'POST', body: JSON.stringify({ name: 'Http' }) })
+    ).json();
+    const other = await (await fetch(`${base}/api/queue`, { method: 'POST', body: '{}' })).json();
+    const refused = await fetch(`${base}/api/contribute/${other.ticket}`, { method: 'POST', body: 'x' });
+    assert.equal(refused.status, 409);
+
+    const mine = join(work, 'http.zkey');
+    await contribute(storage.path(status.latest), mine, 'Http');
+    const accepted = await fetch(`${base}/api/contribute/${ticket}`, {
+      method: 'POST',
+      body: fs.readFileSync(mine),
+    });
+    assert.equal(accepted.status, 200);
+    assert.equal((await accepted.json()).index, status.contributions.length + 1);
+  } finally {
+    server.close();
+  }
+});

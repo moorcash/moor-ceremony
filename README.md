@@ -96,6 +96,24 @@ in [`TRANSCRIPT.md`](TRANSCRIPT.md) and with what each contributor published.
 The large files (the `.ptau` and `.zkey` files, over 100 MB) are attached to this repository's releases, not
 committed.
 
+## The coordinator
+
+Phase 2 is also open in the browser, from the MOOR app's `/ceremony` page: the page
+downloads the latest key, adds randomness in the browser and uploads the result. The randomness never leaves the
+browser. The service that queues contributors and checks each upload is in [`coordinator/`](coordinator), so anyone
+can see what it does:
+
+- one contributor at a time, 15 minutes per turn;
+- every upload must verify against the frozen r1cs and the final phase 1 (`zkey verify`) and list exactly the accepted
+  contributions plus one, or it is refused and the turn passes on;
+- accepted keys and `transcript.json` are kept on disk; `node coordinator/transcript.mjs <dir>` writes the phase-2
+  table of [`TRANSCRIPT.md`](TRANSCRIPT.md) from it.
+
+```sh
+npm test                       # coordinator tests on a tiny circuit
+CEREMONY_DIR=... CEREMONY_R1CS=build/joinsplit_32.r1cs CEREMONY_PTAU=... ALLOWED_ORIGIN=... npm run coordinator
+```
+
 ## License
 
 GPL-3.0-only, like the circuit it sets up. See [`LICENSE`](LICENSE).
