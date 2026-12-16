@@ -92,15 +92,34 @@ export function createCoordinator({ ceremony, storage, allowedOrigin, maxBytes, 
       if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'contribute' && parts.length === 3) {
         if (ceremony.position(parts[2]) !== 0) return json(res, 409, { error: 'not your turn' });
         const bytes = await readBody(req, maxBytes);
-        const entry = await ceremony.contribute(parts[2], bytes);
-        return json(res, 200, { index: entry.index, hash: entry.hash });
+        // Checking a key can take longer than a proxy waits for a response (Cloudflare gives up after 100 s), so the
+        // answer starts now and a space goes out every 15 s until the result is known. Leading spaces are valid
+        // JSON, and a refusal is reported in the body as { error } since the status is already sent.
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        const keepAlive = setInterval(() => res.write(' '), 15_000);
+        try {
+          const entry = await ceremony.contribute(parts[2], bytes);
+          res.end(JSON.stringify({ index: entry.index, hash: entry.hash }));
+        } catch (error) {
+          const known =
+            ['not your turn', 'file too large'].includes(error.message) || /^the (key|file) /.test(error.message);
+          console.error(new Date().toISOString(), req.method, url.pathname, 'refused', error?.stack ?? error);
+          res.end(JSON.stringify({ error: known ? error.message : 'request refused' }));
+        } finally {
+          clearInterval(keepAlive);
+        }
+        return;
       }
 
       return json(res, 404, { error: 'not found' });
     } catch (error) {
       // Messages are short and say only what was wrong with the request; nothing internal is sent back.
       const status = error.status ?? (error instanceof SyntaxError ? 400 : 422);
-      const known = ['not your turn', 'file too large', 'the queue is full, try again later'].includes(error.message) || /^the key /.test(error.message);
+      const known =
+        ['not your turn', 'file too large', 'the queue is full, try again later'].includes(error.message) ||
+        /^the (key|file) /.test(error.message);
+      // The operator needs the real cause of every refusal; the contributor only ever sees the short known messages.
+      console.error(new Date().toISOString(), req.method, url.pathname, status, error?.stack ?? error);
       return json(res, status, { error: known ? error.message : 'request refused' });
     }
   });
