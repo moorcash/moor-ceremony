@@ -14,7 +14,7 @@ beacon; every hash is in [`TRANSCRIPT.md`](TRANSCRIPT.md). MOOR has taken no rea
 ## What is being set up
 
 One circuit, `JoinSplit(32, 24)`, frozen before the ceremony. Its sources are in [`circuit/`](circuit). Any change to
-them would need a new ceremony.
+its r1cs would need a new ceremony.
 
 | | |
 |---|---|
