@@ -8,8 +8,8 @@ It is safe as long as **one** contributor, anywhere in the chain, generated thei
 away. You do not have to trust MOOR or anyone else; you only have to believe that one of the contributors, possibly
 you, did that.
 
-**Status: not started.** The schedule, the invited contributors and the beacon will be announced here before the
-first contribution. MOOR has taken no real funds and will not before an independent cryptographic review.
+**Status: complete.** Phase 1 closed with 21 contributions and phase 2 with 47, each finished by a public drand
+beacon; every hash is in [`TRANSCRIPT.md`](TRANSCRIPT.md). MOOR has taken no real funds and will not before an independent cryptographic review.
 
 ## What is being set up
 

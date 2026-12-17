@@ -3,7 +3,7 @@
 Every accepted contribution, in order, with the hash snarkjs printed for it. A contributor's own published hash must
 match the one here. Files are attached to the release named in each section.
 
-Phase 1 is final. Phase 2 is closed with 47 contributions and awaits its beacon.
+Both phases are final. The ceremony is complete.
 
 ## Phase 1: Powers of Tau (BLS12-381)
 
@@ -36,6 +36,9 @@ contributions at 15:30 UTC.
 
 Beacon: drand `quicknet` round **34850019**, emitted at 2026-12-15 16:50:21 UTC, 2^30 hash iterations. Named here
 before it is drawn; nobody can know its value while contributing.
+
+Beacon applied: contribution hash `90d747a304a804605d4f1f3be0ccea412eef9afa63abaeaa5db48094a0bf10eaae93f4a17457f528db3325985dde4a0e37ef5357d79f8c518bde091218ad11e6`.
+Final `pot_final.ptau`: SHA-256 `d4b5462d8d09ca5c89a6773931c36345e9a0d43133033c92b460668939b5315f`.
 
 ## Phase 2: `JoinSplit(32, 24)`
 
@@ -97,6 +100,21 @@ contributions at 22:18 UTC.
 Beacon: drand `quicknet` round **34887083**, emitted at 2026-12-16 23:43:33 UTC, 2^30 hash iterations. Named here
 before it is drawn; nobody can know its value while contributing.
 
+The round's BLS signature was checked against the quicknet public key with drand's own client (`drand-client`),
+and its randomness is SHA-256 of that signature: `121819d72db2a56de2488dffa4ef297721a51ee8b3936161b7893dd80f16afe1`.
+
+Beacon applied: contribution hash `95cd1da9b53a82e349c8e2554933ffe4a47ddd967fcc6ef0ce529c86f506aae845c96b590b16456b0a8ee770c87098af18792f4fe3b96e11dfadf0ef4c28ba34`.
+
 ## Result
 
-Final verifying key: not yet.
+Final key `joinsplit_32_final.zkey`: SHA-256 `0ca3ebbfba4c8e3a4071c611d9b08844bbca24b1a11931cb2187e2e2929d1492`.
+
+Verifying key `verification_key.json`: SHA-256 `93155167537783e986ddde1560443cd960297bb454785f61058478b5029924c4`.
+
+Solidity verifier `JoinSplitVerifierV1.sol`, generated from that key: SHA-256
+`ae3e8fa39d83deba6d5c64f28312f7af43834e8150f855ae2ec11ce44ae1df04`.
+
+The final key was checked from the frozen r1cs and the final phase 1 (`zkey verify`), together with every phase-2
+contribution above and the beacon. The Solidity verifier generated from it accepted a real proof and rejected the same
+proof with one public input changed. An outside check (`verify-all`, which rebuilds the r1cs from the pinned compiler
+and recomputes both starting files) passed all 9 checks.
