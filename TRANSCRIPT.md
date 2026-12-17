@@ -7,6 +7,9 @@ Both phases are final. The ceremony is complete.
 
 ## Phase 1: Powers of Tau (BLS12-381)
 
+Release: [`v1-phase1`](https://github.com/moorcash/moor-ceremony/releases/tag/v1-phase1), with every `pot_NNNN.ptau`,
+`pot_final.ptau` and a `SHA256SUMS` file.
+
 Power: 2^18. Contributed in the browser through the coordinator, 2026-12-15, 13:23 to 15:27 UTC; closed to
 contributions at 15:30 UTC.
 
@@ -41,6 +44,9 @@ Beacon applied: contribution hash `90d747a304a804605d4f1f3be0ccea412eef9afa63aba
 Final `pot_final.ptau`: SHA-256 `d4b5462d8d09ca5c89a6773931c36345e9a0d43133033c92b460668939b5315f`.
 
 ## Phase 2: `JoinSplit(32, 24)`
+
+Release: [`v1-phase2`](https://github.com/moorcash/moor-ceremony/releases/tag/v1-phase2), with every
+`joinsplit_32_NNNN.zkey`, `joinsplit_32_final.zkey` and a `SHA256SUMS` file.
 
 r1cs SHA-256: `0af6ab281133c2fddf9bf247209dd8ebf4d520c4e31ae7f275d15bf7085a8795`
 
